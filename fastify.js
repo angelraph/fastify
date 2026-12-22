@@ -176,14 +176,17 @@ function fastify (options) {
       defaultRoute,
       onBadUrl,
       constraints,
-      ignoreTrailingSlash: options.ignoreTrailingSlash || defaultInitOptions.ignoreTrailingSlash,
-      ignoreDuplicateSlashes: options.ignoreDuplicateSlashes || defaultInitOptions.ignoreDuplicateSlashes,
+      // The validator coerces the boolean router options in initialConfig, where
+      // the string 'false' becomes false, while find-my-way treats any truthy
+      // value as on. Configure the router as initialConfig reports.
+      ignoreTrailingSlash: initialConfig.ignoreTrailingSlash,
+      ignoreDuplicateSlashes: initialConfig.ignoreDuplicateSlashes,
       maxParamLength: options.maxParamLength || defaultInitOptions.maxParamLength,
-      caseSensitive: options.caseSensitive,
-      allowUnsafeRegex: options.allowUnsafeRegex || defaultInitOptions.allowUnsafeRegex,
+      caseSensitive: initialConfig.caseSensitive,
+      allowUnsafeRegex: initialConfig.allowUnsafeRegex,
       buildPrettyMeta: defaultBuildPrettyMeta,
       querystringParser: options.querystringParser,
-      useSemicolonDelimiter: options.useSemicolonDelimiter ?? defaultInitOptions.useSemicolonDelimiter
+      useSemicolonDelimiter: initialConfig.useSemicolonDelimiter
     }
   })
 
