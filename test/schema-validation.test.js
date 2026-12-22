@@ -1287,6 +1287,67 @@ test('Custom validator builder override by custom validator compiler in child in
   t.equal(two.statusCode, 200)
 })
 
+test('header schema object with a registered $id is case-normalized', async t => {
+  const fastify = Fastify()
+  fastify.addSchema({
+    $id: 'admin-headers',
+    type: 'object',
+    required: ['X-Api-Key'],
+    properties: {
+      'X-Api-Key': { type: 'string' },
+      'X-Admin': { type: 'string', const: 'true' }
+    }
+  })
+  fastify.get('/', {
+    schema: { headers: fastify.getSchema('admin-headers') }
+  }, async () => ({ ok: true }))
+
+  await fastify.ready()
+
+  const valid = await fastify.inject({ method: 'GET', url: '/', headers: { 'X-Api-Key': 'key', 'X-Admin': 'true' } })
+  t.equal(valid.statusCode, 200)
+
+  const wrongValue = await fastify.inject({ method: 'GET', url: '/', headers: { 'X-Api-Key': 'key', 'X-Admin': 'no' } })
+  t.equal(wrongValue.statusCode, 400)
+
+  const missingKey = await fastify.inject({ method: 'GET', url: '/' })
+  t.equal(missingKey.statusCode, 400)
+  t.equal(missingKey.json().code, 'FST_ERR_VALIDATION')
+
+  // The registered schema is left untouched.
+  t.equal(fastify.getSchema('admin-headers').$id, 'admin-headers')
+  t.same(fastify.getSchema('admin-headers').required, ['X-Api-Key'])
+})
+
+test('header schema with an $id and an external $ref keeps the $id for reference resolution', async t => {
+  const fastify = Fastify()
+  fastify.addSchema({
+    $id: 'http://example.com/defs',
+    definitions: { token: { type: 'string', const: 'server-secret' } }
+  })
+  fastify.post('/', {
+    schema: {
+      headers: {
+        $id: 'http://example.com/headers',
+        type: 'object',
+        properties: {
+          // resolved against the root $id: http://example.com/defs
+          'x-admin-token': { $ref: 'defs#/definitions/token' }
+        }
+      }
+    }
+  }, async () => ({ ok: true }))
+
+  await fastify.ready()
+
+  const valid = await fastify.inject({ method: 'POST', url: '/', headers: { 'x-admin-token': 'server-secret' } })
+  t.equal(valid.statusCode, 200)
+
+  const invalid = await fastify.inject({ method: 'POST', url: '/', headers: { 'x-admin-token': 'wrong' } })
+  t.equal(invalid.statusCode, 400)
+  t.equal(invalid.json().code, 'FST_ERR_VALIDATION')
+})
+
 test('Schema validation when no content type is provided', async t => {
   // this case should not be happened in normal use-case,
   // it is added for the completeness of code branch
