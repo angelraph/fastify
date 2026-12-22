@@ -439,3 +439,21 @@ test('Should honor disableRequestLogging option in frameworkErrors wrapper - FST
     }
   )
 })
+
+test('router is configured with the validated value of boolean router options', async t => {
+  for (const [options, url, statusCode] of [
+    [{ ignoreDuplicateSlashes: 'false' }, '//admin', 404],
+    [{ ignoreDuplicateSlashes: 'true' }, '//admin', 200],
+    [{ useSemicolonDelimiter: 'false' }, '/admin;x', 404],
+    [{ ignoreTrailingSlash: 'false' }, '/admin/', 404],
+    [{ ignoreDuplicateSlashes: 'false', maxParamLength: 200 }, '//admin', 404],
+    [{ caseSensitive: 'false' }, '/ADMIN', 200]
+  ]) {
+    const fastify = Fastify(options)
+    fastify.get('/admin', async () => 'admin')
+
+    const res = await fastify.inject(url)
+    t.equal(res.statusCode, statusCode, `${JSON.stringify(options)} ${url}`)
+    await fastify.close()
+  }
+})
