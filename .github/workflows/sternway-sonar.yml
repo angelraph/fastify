@@ -1,14 +1,16 @@
-# SonarQube Cloud analysis of Sternway's draft backport branches (sternway/*).
-# The branches start from release lines that do not carry this file, so a push trigger
-# would never fire for them. This workflow lives on main and scans each sternway/* head
-# that SonarQube Cloud has not analysed yet. Sternway itself only reads the results.
-name: Sonar for sternway branches
+# SonarQube Cloud analysis of Sternway's draft backport PRs (head sternway/*).
+# The PRs target release lines that do not carry this file, so pull_request triggers would
+# never fire for them. This workflow lives on main and scans each open sternway/* draft PR
+# whose head SonarQube Cloud has not analysed yet, as a pull request analysis (the free plan
+# keeps results for the main branch and for pull requests). Sternway itself only reads results.
+name: Sonar for sternway PRs
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
+  pull-requests: read
 concurrency:
   group: sternway-sonar
   cancel-in-progress: false
@@ -16,37 +18,41 @@ jobs:
   pending:
     runs-on: ubuntu-latest
     outputs:
-      branches: ${{ steps.list.outputs.branches }}
+      prs: ${{ steps.list.outputs.prs }}
     steps:
       - id: list
         env:
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           out="[]"
-          while read -r sha ref; do
-            branch="${ref#refs/heads/}"
+          while IFS=$'\t' read -r num head base sha; do
+            [ -n "$num" ] || continue
             done_sha=$(curl -sfG https://sonarcloud.io/api/project_analyses/search \
-              --data-urlencode "project=angelraph_fastify" --data-urlencode "branch=$branch" --data-urlencode "ps=1" \
+              --data-urlencode "project=angelraph_fastify" --data-urlencode "pullRequest=$num" --data-urlencode "ps=1" \
               | jq -r '.analyses[0].revision // empty' || true)
-            if [ "$done_sha" != "$sha" ]; then out=$(jq -c --arg b "$branch" '. + [$b]' <<<"$out"); fi
-          done < <(git ls-remote "https://github.com/$REPO.git" 'refs/heads/sternway/*')
-          echo "branches=$out" >> "$GITHUB_OUTPUT"
+            if [ "$done_sha" != "$sha" ]; then
+              out=$(jq -c --arg n "$num" --arg h "$head" --arg b "$base" --arg s "$sha" '. + [{num: $n, head: $h, base: $b, sha: $s}]' <<<"$out")
+            fi
+          done < <(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq '.[] | select(.head.ref | startswith("sternway/")) | [.number, .head.ref, .base.ref, .head.sha] | @tsv')
+          echo "prs=$out" >> "$GITHUB_OUTPUT"
           echo "to scan: $out"
   scan:
     needs: pending
-    if: needs.pending.outputs.branches != '[]'
+    if: needs.pending.outputs.prs != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
-        branch: ${{ fromJson(needs.pending.outputs.branches) }}
+        pr: ${{ fromJson(needs.pending.outputs.prs) }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.branch }}
+          ref: ${{ matrix.pr.sha }}
           fetch-depth: 0
+      - run: git fetch origin "${{ matrix.pr.base }}:refs/remotes/origin/${{ matrix.pr.base }}"
       - uses: SonarSource/sonarqube-scan-action@v5
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -54,7 +60,10 @@ jobs:
           args: >
             -Dsonar.organization=angelraph
             -Dsonar.projectKey=angelraph_fastify
-            -Dsonar.branch.name=${{ matrix.branch }}
+            -Dsonar.pullrequest.key=${{ matrix.pr.num }}
+            -Dsonar.pullrequest.branch=${{ matrix.pr.head }}
+            -Dsonar.pullrequest.base=${{ matrix.pr.base }}
+            -Dsonar.scm.revision=${{ matrix.pr.sha }}
             -Dsonar.sources=lib,fastify.js
             -Dsonar.tests=test
             -Dsonar.exclusions=**/node_modules/**,docs/**
