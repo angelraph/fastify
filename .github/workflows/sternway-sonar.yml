@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Scan every open sternway/* PR, analysed or not"
+        type: boolean
+        default: false
 permissions:
   contents: read
   pull-requests: read
@@ -24,6 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force || false }}
         run: |
           set -euo pipefail
           out="[]"
@@ -31,7 +37,7 @@ jobs:
           while IFS=$'\t' read -r num head base sha; do
             [ -n "$num" ] || continue
             done_sha=$(jq -r --arg n "$num" '.pullRequests[] | select(.key == $n) | .commit.sha // empty' <<<"$analysed")
-            if [ "$done_sha" != "$sha" ]; then
+            if [ "$FORCE" = "true" ] || [ "$done_sha" != "$sha" ]; then
               out=$(jq -c --arg n "$num" --arg h "$head" --arg b "$base" --arg s "$sha" '. + [{num: $n, head: $h, base: $b, sha: $s}]' <<<"$out")
             fi
           done < <(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq '.[] | select(.head.ref | startswith("sternway/")) | [.number, .head.ref, .base.ref, .head.sha] | @tsv')
