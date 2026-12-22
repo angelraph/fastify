@@ -60,7 +60,7 @@ function getResponseSchema () {
 }
 
 test('Reply#compileSerializationSchema', t => {
-  t.plan(4)
+  t.plan(7)
 
   t.test('Should return a serialization function', async t => {
     const fastify = Fastify()
@@ -198,6 +198,112 @@ test('Reply#compileSerializationSchema', t => {
       })
     }
   )
+
+  t.test('Should compile a new serialize fn when the metadata changes', async t => {
+    const fastify = Fastify()
+    const compiled = []
+    let first, fromCache
+
+    t.plan(7)
+
+    const schemaObj = getDefaultSchema()
+
+    const custom = ({ httpStatus, contentType }) => {
+      compiled.push({ httpStatus, contentType })
+      return input => JSON.stringify({ httpStatus, contentType, ...input })
+    }
+
+    fastify.get('/', { serializerCompiler: custom }, (req, reply) => {
+      first = reply.compileSerializationSchema(schemaObj, '200', 'application/json')
+      const second = reply.compileSerializationSchema(schemaObj, '201', 'application/json')
+      const third = reply.compileSerializationSchema(schemaObj, '200', 'application/vnd.example+json')
+
+      t.not(first, second)
+      t.not(first, third)
+      t.equal(
+        second({ hello: 'world' }),
+        JSON.stringify({ httpStatus: '201', contentType: 'application/json', hello: 'world' })
+      )
+      t.equal(
+        third({ hello: 'world' }),
+        JSON.stringify({ httpStatus: '200', contentType: 'application/vnd.example+json', hello: 'world' })
+      )
+      t.same(compiled, [
+        { httpStatus: '200', contentType: 'application/json' },
+        { httpStatus: '201', contentType: 'application/json' },
+        { httpStatus: '200', contentType: 'application/vnd.example+json' }
+      ])
+
+      t.equal(reply.compileSerializationSchema(schemaObj, '200', 'application/json'), first)
+
+      fromCache = reply.getSerializationFunction(schemaObj)
+
+      reply.send({ hello: 'world' })
+    })
+
+    await fastify.inject({
+      path: '/',
+      method: 'GET'
+    })
+
+    t.equal(fromCache, first)
+  })
+
+  t.test('Should return the oldest remaining serialize fn once the cache evicts', async t => {
+    const fastify = Fastify()
+    const fns = []
+    let fromCache
+
+    t.plan(1)
+
+    const schemaObj = getDefaultSchema()
+
+    const custom = ({ httpStatus }) => {
+      return input => JSON.stringify({ httpStatus, ...input })
+    }
+
+    fastify.get('/', { serializerCompiler: custom }, (req, reply) => {
+      for (let i = 0; i < 101; i++) {
+        fns.push(reply.compileSerializationSchema(schemaObj, String(i), 'application/json'))
+      }
+
+      fromCache = reply.getSerializationFunction(schemaObj)
+
+      reply.send({ hello: 'world' })
+    })
+
+    await fastify.inject({
+      path: '/',
+      method: 'GET'
+    })
+
+    t.equal(fromCache, fns[1])
+  })
+
+  t.test('Should compile the schema once with the default compiler', async t => {
+    const fastify = Fastify()
+
+    t.plan(3)
+
+    const schemaObj = getDefaultSchema()
+
+    fastify.get('/', (req, reply) => {
+      const first = reply.compileSerializationSchema(schemaObj, '200', 'application/json')
+      const second = reply.compileSerializationSchema(schemaObj, '201', 'application/json')
+      const third = reply.compileSerializationSchema(schemaObj, '200', 'application/vnd.example+json')
+
+      t.equal(first, second)
+      t.equal(first, third)
+      t.equal(reply.getSerializationFunction(schemaObj), first)
+
+      reply.send({ hello: 'world' })
+    })
+
+    await fastify.inject({
+      path: '/',
+      method: 'GET'
+    })
+  })
 
   t.test('Should build a WeakMap for cache when called', async t => {
     const fastify = Fastify()
