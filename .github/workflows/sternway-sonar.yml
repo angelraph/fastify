@@ -41,6 +41,7 @@ jobs:
     needs: pending
     if: needs.pending.outputs.prs != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -52,6 +53,17 @@ jobs:
           ref: ${{ matrix.pr.sha }}
           fetch-depth: 0
       - run: git fetch origin "${{ matrix.pr.base }}:refs/remotes/origin/${{ matrix.pr.base }}"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # Coverage for the gate's "coverage on new code": the line's own unit tests under c8.
+      # A failing test does not stop the scan; the gate and Sternway's own checks decide.
+      - name: Unit tests with coverage
+        timeout-minutes: 25
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --loglevel=error
+          npx --yes c8@10 --reporter=lcov --reports-dir=coverage --exclude="test/**" npm run unit || true
+          ls -l coverage/lcov.info || true
       - uses: SonarSource/sonarqube-scan-action@v5
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -66,3 +78,4 @@ jobs:
             -Dsonar.sources=lib,fastify.js
             -Dsonar.tests=test
             -Dsonar.exclusions=**/node_modules/**,docs/**
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
