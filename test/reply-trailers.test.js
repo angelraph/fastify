@@ -5,7 +5,28 @@ const test = t.test
 const Fastify = require('..')
 const { Readable } = require('node:stream')
 const { createHash } = require('node:crypto')
-const { sleep } = require('./helper')
+const { sleep, getServerUrl } = require('./helper')
+const http = require('node:http')
+
+function getWithTrailers (url) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, (res) => {
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => {
+        resolve({
+          statusCode: res.statusCode,
+          headers: res.headers,
+          trailers: res.trailers,
+          body: Buffer.concat(chunks).toString()
+        })
+      })
+      res.on('error', reject)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
 
 test('send trailers when payload is empty string', t => {
   t.plan(5)
@@ -135,6 +156,148 @@ test('send trailers when payload is stream', t => {
     t.equal(res.headers.trailer, 'etag')
     t.equal(res.trailers.etag, 'custom-etag')
     t.notHas(res.headers, 'content-length')
+  })
+})
+
+// fastify.inject() never touches a real socket, so it cannot observe
+// the res.end() race between Readable#pipe() and the trailer flush.
+test('trailers over a real socket', t => {
+  t.plan(5)
+
+  t.test('send trailers when payload is a Readable stream', async t => {
+    const fastify = Fastify()
+
+    fastify.get('/', function (request, reply) {
+      reply.trailer('ETag', function (reply, payload, done) {
+        done(null, 'custom-etag')
+      })
+      const stream = Readable.from([JSON.stringify({ hello: 'world' })])
+      reply.send(stream)
+    })
+
+    await fastify.listen({ port: 0 })
+    t.teardown(() => fastify.close())
+
+    const res = await getWithTrailers(getServerUrl(fastify))
+    t.equal(res.statusCode, 200)
+    t.equal(res.headers['transfer-encoding'], 'chunked')
+    t.equal(res.headers.trailer, 'etag')
+    t.equal(res.trailers.etag, 'custom-etag')
+    t.equal(res.body, JSON.stringify({ hello: 'world' }))
+  })
+
+  t.test('send trailers when payload is a web ReadableStream', async t => {
+    const fastify = Fastify()
+
+    fastify.get('/', function (request, reply) {
+      reply.trailer('ETag', function (reply, payload, done) {
+        done(null, 'custom-etag')
+      })
+      const webStream = new ReadableStream({
+        start (controller) {
+          controller.enqueue(Buffer.from(JSON.stringify({ hello: 'world' })))
+          controller.close()
+        }
+      })
+      reply.send(webStream)
+    })
+
+    await fastify.listen({ port: 0 })
+    t.teardown(() => fastify.close())
+
+    const res = await getWithTrailers(getServerUrl(fastify))
+    t.equal(res.statusCode, 200)
+    t.equal(res.headers.trailer, 'etag')
+    t.equal(res.trailers.etag, 'custom-etag')
+    t.equal(res.body, JSON.stringify({ hello: 'world' }))
+  })
+
+  t.test('send trailers when payload is a pre-ended Readable stream', async t => {
+    const fastify = Fastify()
+
+    // drain the stream and let 'end' pass before it is ever handed to
+    // send(), so sendStream() attaches its listeners after the stream
+    // is already done. the route handler stays synchronous so fastify's
+    // async "did the handler forget to send" rescue in wrap-thenable
+    // never gets a chance to paper over a stuck response.
+    const stream = Readable.from([JSON.stringify({ hello: 'world' })])
+    stream.resume()
+    await new Promise((resolve) => stream.on('end', resolve))
+
+    fastify.get('/', function (request, reply) {
+      reply.trailer('ETag', function (reply, payload, done) {
+        done(null, 'custom-etag')
+      })
+      reply.send(stream)
+    })
+
+    await fastify.listen({ port: 0 })
+    t.teardown(() => fastify.close())
+
+    let hangTimer
+    const res = await Promise.race([
+      getWithTrailers(getServerUrl(fastify)),
+      new Promise((resolve, reject) => {
+        hangTimer = setTimeout(() => reject(new Error('response hung')), 2000)
+      })
+    ])
+    clearTimeout(hangTimer)
+    t.equal(res.statusCode, 200)
+    t.equal(res.headers.trailer, 'etag')
+    t.equal(res.trailers.etag, 'custom-etag')
+    t.equal(res.body, '')
+  })
+
+  t.test('stream response with no trailers registered ends normally', async t => {
+    const fastify = Fastify()
+
+    fastify.get('/', function (request, reply) {
+      const stream = Readable.from(['no-trailer-payload'])
+      reply.send(stream)
+    })
+
+    await fastify.listen({ port: 0 })
+    t.teardown(() => fastify.close())
+
+    const res = await getWithTrailers(getServerUrl(fastify))
+    t.equal(res.statusCode, 200)
+    t.same(res.trailers, {})
+    t.equal(res.body, 'no-trailer-payload')
+  })
+
+  t.test('stream error before end does not hang the response', async t => {
+    const fastify = Fastify({ logger: false })
+
+    fastify.get('/', function (request, reply) {
+      reply.trailer('ETag', function (reply, payload, done) {
+        done(null, 'custom-etag')
+      })
+      const stream = new Readable({
+        read () {
+          this.push('partial-data')
+          process.nextTick(() => this.destroy(new Error('boom')))
+        }
+      })
+      reply.send(stream)
+    })
+
+    await fastify.listen({ port: 0 })
+    t.teardown(() => fastify.close())
+
+    let hangTimer
+    await new Promise((resolve, reject) => {
+      const req = http.request(getServerUrl(fastify), (res) => {
+        res.on('data', () => {})
+        res.on('error', () => resolve())
+        res.on('close', () => resolve())
+        res.on('end', () => resolve())
+      })
+      req.on('error', () => resolve())
+      req.end()
+      hangTimer = setTimeout(() => reject(new Error('response hung')), 2000)
+    })
+    clearTimeout(hangTimer)
+    t.pass('response did not hang')
   })
 })
 
