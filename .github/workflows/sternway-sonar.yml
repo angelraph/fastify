@@ -27,11 +27,10 @@ jobs:
         run: |
           set -euo pipefail
           out="[]"
+          analysed=$(curl -sfG https://sonarcloud.io/api/project_pull_requests/list --data-urlencode "project=angelraph_fastify" || echo '{"pullRequests":[]}')
           while IFS=$'\t' read -r num head base sha; do
             [ -n "$num" ] || continue
-            done_sha=$(curl -sfG https://sonarcloud.io/api/project_analyses/search \
-              --data-urlencode "project=angelraph_fastify" --data-urlencode "pullRequest=$num" --data-urlencode "ps=1" \
-              | jq -r '.analyses[0].revision // empty' || true)
+            done_sha=$(jq -r --arg n "$num" '.pullRequests[] | select(.key == $n) | .commit.sha // empty' <<<"$analysed")
             if [ "$done_sha" != "$sha" ]; then
               out=$(jq -c --arg n "$num" --arg h "$head" --arg b "$base" --arg s "$sha" '. + [{num: $n, head: $h, base: $b, sha: $s}]' <<<"$out")
             fi
