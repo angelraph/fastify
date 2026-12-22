@@ -170,6 +170,11 @@ parameters are listed at the top level (see the example below).
 > ℹ If you need to use the latest version of Ajv (v8) you should read how to do
 > it in the [`schemaController`](./Server.md#schema-controller) section.
 
+Header schemas are normalized to lowercase header names, including a schema
+object that carries the `$id` of a schema registered with `addSchema()`, such
+as the object returned by `getSchema()`. When the schema contains an external
+`$ref`, its `$id` is kept for reference resolution.
+
 Example:
 ```js
 const bodyJsonSchema = {
