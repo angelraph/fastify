@@ -1,0 +1,44 @@
+# SonarQube Cloud analysis of Sternway's draft backport PRs into this release line.
+# Runs on pull_request, so it fires as soon as Sternway opens or updates a draft PR from a
+# sternway/* branch of this repository. Sternway itself only reads the result.
+name: Sonar for sternway PRs on this line
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  scan:
+    if: startsWith(github.head_ref, 'sternway/') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - run: git fetch origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # Coverage for the gate's "coverage on new code": the line's own unit tests under c8.
+      - name: Unit tests with coverage
+        timeout-minutes: 25
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --loglevel=error
+          npx --yes c8@10 --reporter=lcov --reports-dir=coverage --exclude="test/**" npm run unit || true
+      - uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.organization=angelraph
+            -Dsonar.projectKey=angelraph_fastify
+            -Dsonar.pullrequest.key=${{ github.event.pull_request.number }}
+            -Dsonar.pullrequest.branch=${{ github.head_ref }}
+            -Dsonar.pullrequest.base=${{ github.base_ref }}
+            -Dsonar.scm.revision=${{ github.event.pull_request.head.sha }}
+            -Dsonar.sources=lib,fastify.js
+            -Dsonar.tests=test
+            -Dsonar.exclusions=**/node_modules/**,docs/**
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
